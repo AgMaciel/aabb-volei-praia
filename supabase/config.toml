@@ -1,0 +1,4 @@
+project_id = "aabb-coromandel"
+
+[functions.manage-user]
+verify_jwt = true

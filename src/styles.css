@@ -194,6 +194,7 @@ button { cursor: pointer; }
 .photo-publish-controls label { flex: 1; }
 .photo-publish-controls button { width: auto; }
 .form-error { color: #b33b2e; font-size: 12px; }
+.supabase-error-banner { margin: 0; padding: 11px 5.5vw; background: #fff0ed; color: #a52e24; font-size: 12px; line-height: 1.5; }
 .admin-modal { max-height: min(90vh, 760px); overflow-y: auto; }
 .password-change-form { display: grid; grid-template-columns: minmax(140px, .6fr) 1fr 1fr auto; align-items: end; gap: 12px; margin-top: 16px; padding: 14px 16px; background: #fff; border: 1px solid var(--line); }
 .password-change-form > strong { align-self: center; color: var(--blue); font-size: 9px; letter-spacing: .8px; }

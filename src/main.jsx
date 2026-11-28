@@ -19,6 +19,7 @@ import {
   Maximize2,
   Minimize2,
 } from "lucide-react";
+import { supabase } from "./lib/supabase";
 import "./styles.css";
 
 const slides = [
@@ -233,6 +234,9 @@ const initialPosts = [
   },
 ];
 
+const legacyStorageKey = "coromandel-aabb-tournament-v1";
+const legacyImportMarkerKey = "coromandel-aabb-supabase-imported-v1";
+
 const legacyGalleryImages = new Map([
   [
     "https://images.unsplash.com/photo-1592656094267-764a45160876?auto=format&fit=crop&w=700&q=80",
@@ -259,48 +263,12 @@ const musicTracks = [
   { name: "Trilha 03 • YouTube", id: "w2ZYhhQy-WQ" },
 ];
 
-const initialUsers = [
-  { id: "admin-inicial", name: "Administrador", username: "admin", password: "admin", role: "admin", mustChangePassword: true },
-];
-
-const passwordSecurityKey = "coromandel-aabb-password-security-v1";
-const adminPasswordResetVersion = 3;
-const adminPasswordResetPassword = "AABBCoromandel";
-
 const validateStrongPassword = (password) =>
   password.length >= 10
   && /[A-Z]/.test(password)
   && /[a-z]/.test(password)
   && /\d/.test(password)
   && /[^A-Za-z0-9]/.test(password);
-
-const hashPassword = async (password, salt) => {
-  const actualSalt = salt || Array.from(window.crypto.getRandomValues(new Uint8Array(16)))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-  const encoder = new TextEncoder();
-  const key = await window.crypto.subtle.importKey(
-    "raw",
-    encoder.encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  const bits = await window.crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: encoder.encode(actualSalt),
-      iterations: 120000,
-      hash: "SHA-256",
-    },
-    key,
-    256,
-  );
-  return {
-    salt: actualSalt,
-    hash: Array.from(new Uint8Array(bits)).map((byte) => byte.toString(16).padStart(2, "0")).join(""),
-  };
-};
 
 const initialTeams40Plus = [
   { name: "TIME A", color: "#ef4444", athletes: [] },
@@ -375,9 +343,14 @@ const emptyMatchSheet = {
 };
 
 function App() {
-  const storageKey = "coromandel-aabb-tournament-v1";
   const hydratedRef = useRef(false);
-  const adminPasswordResetAppliedRef = useRef(false);
+  const saveQueueRef = useRef(Promise.resolve());
+  const legacyImportPendingRef = useRef(false);
+  const skipNextSaveRef = useRef(false);
+  const lastPublicUpdatedAtRef = useRef("");
+  const lastPrivateUpdatedAtRef = useRef("");
+  const [dataError, setDataError] = useState("");
+  const [legacyImportAvailable, setLegacyImportAvailable] = useState(false);
   const [slide, setSlide] = useState(0);
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -432,28 +405,14 @@ function App() {
   const [isHydrated, setIsHydrated] = useState(false);
   const fileInput = useRef(null);
   const [registeredTeams, setRegisteredTeams] = useState(initialTeams40Plus);
-  const [users, setUsers] = useState(initialUsers);
+  const [users, setUsers] = useState([]);
   const [currentUser, setCurrentUser] = useState(null);
-  const [loginUsername, setLoginUsername] = useState("admin");
+  const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [loginFailedCount, setLoginFailedCount] = useState(() => {
-    try {
-      return Number(JSON.parse(localStorage.getItem(passwordSecurityKey) || "{}").failedCount) || 0;
-    } catch {
-      return 0;
-    }
-  });
-  const [loginLockUntil, setLoginLockUntil] = useState(() => {
-    try {
-      return Number(JSON.parse(localStorage.getItem(passwordSecurityKey) || "{}").lockUntil) || 0;
-    } catch {
-      return 0;
-    }
-  });
   const [regulation, setRegulation] = useState(initialRegulation);
   const [matchSheets, setMatchSheets] = useState({});
-  const [newUser, setNewUser] = useState({ name: "", username: "", password: "", role: "mesario" });
+  const [newUser, setNewUser] = useState({ name: "", email: "", password: "", role: "mesario" });
   const [passwordChange, setPasswordChange] = useState({ current: "", next: "" });
   const [forcePasswordChange, setForcePasswordChange] = useState(false);
   const [newTeam, setNewTeam] = useState({ name: "", color: "#1564f5", athletes: "" });
@@ -632,116 +591,216 @@ function App() {
 
   const visiblePosts = Array.from({ length: Math.min(3, posts.length) }, (_, offset) => posts[(galleryIndex + offset) % posts.length]);
 
+  const restoreTournamentState = (saved) => {
+    if (!saved || typeof saved !== "object") return;
+    const storedTeams = Array.isArray(saved.registeredTeams) ? saved.registeredTeams : [];
+    const savedTeams = (storedTeams.length === 8 ? storedTeams : initialTeams40Plus).map((team) => ({
+      ...team,
+      ...(team.name.toUpperCase() === "MARROM" ? { name: "Marrom / Azul-marinho" } : {}),
+      ...(officialTeamColors[team.name.toUpperCase()] ? {
+        color: officialTeamColors[team.name.toUpperCase()],
+      } : {}),
+      athletes: Array.isArray(team.athletes) ? team.athletes : [],
+    }));
+    const savedRecords = Array.isArray(saved.matchRecords) ? saved.matchRecords : [];
+    const shouldRestoreSchedule = saved.tournamentVersion >= 4 && saved.schedulePublished === true;
+    const savedSchedule = shouldRestoreSchedule
+      ? createTournamentSchedule(
+        savedTeams,
+        savedRecords,
+        saved.matchStarted ? saved.activeFixtureKey : null,
+      ).matches
+      : [];
+    setRegisteredTeams(savedTeams);
+    setMatchRecords(savedRecords);
+    setScheduledMatches(savedSchedule);
+    setSchedulePublished(shouldRestoreSchedule && savedSchedule.length > 0);
+
+    if (shouldRestoreSchedule) {
+      if (saved.score) setScore(saved.score);
+      if (saved.sets) setSets(saved.sets);
+      if (saved.setNumber) setSetNumber(saved.setNumber);
+      if (saved.setResults) setSetResults(saved.setResults);
+      if (saved.matchFinished !== undefined) setMatchFinished(saved.matchFinished);
+      if (saved.pendingSet) setPendingSet(saved.pendingSet);
+      if (saved.resting !== undefined) setResting(saved.resting);
+      if (saved.restingTeam) setRestingTeam(saved.restingTeam);
+      if (saved.timeoutsUsed) setTimeoutsUsed(saved.timeoutsUsed);
+      if (saved.timeoutLog) setTimeoutLog(saved.timeoutLog);
+      if (saved.pausedDurationMs !== undefined) setPausedDurationMs(saved.pausedDurationMs);
+      if (saved.pauseStartedAt) setPauseStartedAt(saved.pauseStartedAt);
+      if (saved.matchStarted) setMatchStarted(true);
+      if (saved.matchStartedAt) setMatchStartedAt(saved.matchStartedAt);
+      if (saved.matchFinishedAt) setMatchFinishedAt(saved.matchFinishedAt);
+      if (saved.activeMatch) setActiveMatch(saved.activeMatch);
+      if (saved.activeFixtureKey) setActiveFixtureKey(saved.activeFixtureKey);
+      if (saved.selectedFixtureKey) setSelectedFixtureKey(saved.selectedFixtureKey);
+    } else {
+      setActiveMatch({ a: "A DEFINIR", b: "A DEFINIR" });
+      if (savedSchedule[0]) {
+        setActiveFixtureKey(savedSchedule[0].key);
+        setSelectedFixtureKey(savedSchedule[0].key);
+        setActiveMatch({ a: savedSchedule[0].a, b: savedSchedule[0].b });
+      }
+      setSetNumber(1);
+      setSetResults([]);
+      setMatchFinished(false);
+      setPendingSet(null);
+      setResting(false);
+      setMatchStarted(false);
+      setMatchStartedAt("");
+      setMatchFinishedAt("");
+      setTimeoutsUsed({ a: false, b: false });
+      setTimeoutLog([]);
+      setPausedDurationMs(0);
+      setPauseStartedAt("");
+    }
+
+    if (saved.serveAdvantage !== undefined && shouldRestoreSchedule) setServeAdvantage(saved.serveAdvantage);
+    if (saved.rallies !== undefined) setRallies(saved.rallies);
+    if (Array.isArray(saved.posts)) {
+      setPosts(saved.posts.map((post) => ({
+        ...post,
+        image: legacyGalleryImages.get(post.image) || post.image,
+      })));
+    }
+    if (saved.regulation && !/set único|Melhor de 3 sets.*21|grupos sorteados|melhores perdedores|repescagem/i.test(saved.regulation)) {
+      setRegulation(saved.regulation);
+    }
+    if (saved.scoringRule) {
+      setScoringRule(saved.scoringRule);
+      setDraftScoringRule(saved.scoringRule);
+    }
+  };
+
+  const loadProfile = async (userId) => {
+    const { data: profile, error } = await supabase
+      .from("profiles")
+      .select("id, email, name, role, is_active, must_change_password")
+      .eq("id", userId)
+      .single();
+    if (error) throw error;
+    if (!profile) throw new Error("Seu perfil não foi criado no Supabase.");
+    if (!profile.is_active) throw new Error("Sua conta ainda não foi ativada por um administrador.");
+
+    if (["admin", "mesario", "organizador"].includes(profile.role)) {
+      const { data: privateState, error: privateStateError } = await supabase
+        .from("admin_state")
+        .select("data, updated_at")
+        .eq("id", "current")
+        .single();
+      if (privateStateError) throw privateStateError;
+      setMatchSheets(privateState?.data?.matchSheets || {});
+      lastPrivateUpdatedAtRef.current = privateState?.updated_at || "";
+    }
+
+    if (profile.role === "admin") {
+      const { data: profiles, error: profilesError } = await supabase
+        .from("profiles")
+        .select("id, email, name, role, is_active, must_change_password")
+        .order("name");
+      if (profilesError) throw profilesError;
+      setUsers((profiles || []).filter((item) => item.is_active));
+    } else {
+      setUsers([]);
+    }
+
+    const user = {
+      id: profile.id,
+      email: profile.email,
+      name: profile.name,
+      role: profile.role,
+      mustChangePassword: profile.must_change_password,
+    };
+    setForcePasswordChange(user.mustChangePassword);
+    setCurrentUser(user);
+    return user;
+  };
+
+  const importLegacyData = async () => {
+    if (!supabase || currentUser?.role !== "admin") return;
+    let saved;
+    try {
+      saved = JSON.parse(localStorage.getItem(legacyStorageKey) || "null");
+    } catch (error) {
+      setDataError(`Os dados antigos deste navegador estão inválidos: ${error.message}`);
+      return;
+    }
+    if (!saved || typeof saved !== "object") {
+      setLegacyImportAvailable(false);
+      setDataError("Não há dados antigos para importar neste navegador.");
+      return;
+    }
+    const confirmed = window.confirm(
+      "Importar as equipes, jogos, súmulas, regulamento e publicações deste navegador? Isso substituirá os dados atuais do torneio no Supabase. Contas e senhas antigas não serão importadas.",
+    );
+    if (!confirmed) return;
+
+    try {
+      const posts = await Promise.all((Array.isArray(saved.posts) ? saved.posts : []).map(async (post, index) => {
+        if (typeof post.image !== "string" || !post.image.startsWith("data:image/")) return post;
+        const response = await fetch(post.image);
+        if (!response.ok) throw new Error("Não foi possível ler uma foto antiga.");
+        const file = await response.blob();
+        if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+          throw new Error("Uma foto antiga não está em um formato suportado.");
+        }
+        const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+        const path = `${currentUser.id}/import-${Date.now()}-${index}.${extension}`;
+        const { error } = await supabase.storage
+          .from("tournament-media")
+          .upload(path, file, { contentType: file.type, upsert: false });
+        if (error) throw error;
+        const { data } = supabase.storage.from("tournament-media").getPublicUrl(path);
+        return { ...post, image: data.publicUrl };
+      }));
+      restoreTournamentState({ ...saved, posts });
+      setMatchSheets(saved.matchSheets && typeof saved.matchSheets === "object" ? saved.matchSheets : {});
+      legacyImportPendingRef.current = true;
+      setDataError("Dados antigos carregados; aguarde a sincronização com o Supabase terminar.");
+    } catch (error) {
+      console.error("Não foi possível importar os dados antigos.", error);
+      setDataError(`Não foi possível importar os dados antigos: ${error.message}`);
+    }
+  };
+
   useEffect(() => {
     const hydrate = async () => {
       try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
-      const savedUsers = Array.isArray(saved?.users) && saved.users.length ? saved.users : initialUsers;
-      let restoredUsers = savedUsers.map((user) =>
-        user.id === "admin-inicial"
-          ? { ...user, mustChangePassword: user.password === "admin" || user.mustChangePassword }
-          : user,
-      );
-      if (saved?.adminPasswordResetVersion === adminPasswordResetVersion) {
-        adminPasswordResetAppliedRef.current = true;
-      } else {
-        restoredUsers = await Promise.all(restoredUsers.map(async (user) => {
-          if (user.id !== "admin-inicial") return user;
-          const securedPassword = await hashPassword(adminPasswordResetPassword);
-          return {
-            ...user,
-            password: undefined,
-            passwordHash: securedPassword.hash,
-            passwordSalt: securedPassword.salt,
-            passwordHistory: [securedPassword.hash],
-            mustChangePassword: true,
-          };
-        }));
-        adminPasswordResetAppliedRef.current = true;
-      }
-      setUsers(restoredUsers);
-      if (saved) {
-        const storedTeams = Array.isArray(saved.registeredTeams) ? saved.registeredTeams : [];
-        const savedTeams = (storedTeams.length === 8 ? storedTeams : initialTeams40Plus).map((team) => ({
-          ...team,
-          ...(team.name.toUpperCase() === "MARROM" ? { name: "Marrom / Azul-marinho" } : {}),
-          ...(officialTeamColors[team.name.toUpperCase()] ? {
-            color: officialTeamColors[team.name.toUpperCase()],
-          } : {}),
-          athletes: Array.isArray(team.athletes) ? team.athletes : [],
-        }));
-        const savedRecords = saved.matchRecords || [];
-        const shouldRestoreSchedule = saved.tournamentVersion >= 4 && saved.schedulePublished === true;
-        const currentTournament = shouldRestoreSchedule;
-        const savedSchedule = shouldRestoreSchedule
-          ? createTournamentSchedule(
-            savedTeams,
-            savedRecords,
-            currentTournament && saved.matchStarted ? saved.activeFixtureKey : null,
-          ).matches
-          : [];
-        const firstFixture = savedSchedule[0];
-        setRegisteredTeams(savedTeams);
-        setMatchRecords(savedRecords);
-        setScheduledMatches(savedSchedule);
-        setSchedulePublished(shouldRestoreSchedule && savedSchedule.length > 0);
-        if (currentTournament) {
-          if (saved.score) setScore(saved.score);
-          if (saved.sets) setSets(saved.sets);
-          if (saved.setNumber) setSetNumber(saved.setNumber);
-          if (saved.setResults) setSetResults(saved.setResults);
-          if (saved.matchFinished !== undefined) setMatchFinished(saved.matchFinished);
-          if (saved.pendingSet) setPendingSet(saved.pendingSet);
-          if (saved.resting !== undefined) setResting(saved.resting);
-          if (saved.restingTeam) setRestingTeam(saved.restingTeam);
-          if (saved.timeoutsUsed) setTimeoutsUsed(saved.timeoutsUsed);
-          if (saved.timeoutLog) setTimeoutLog(saved.timeoutLog);
-          if (saved.pausedDurationMs !== undefined) setPausedDurationMs(saved.pausedDurationMs);
-          if (saved.pauseStartedAt) setPauseStartedAt(saved.pauseStartedAt);
-          if (saved.matchStarted) setMatchStarted(true);
-          if (saved.matchStartedAt) setMatchStartedAt(saved.matchStartedAt);
-          if (saved.matchFinishedAt) setMatchFinishedAt(saved.matchFinishedAt);
-          if (saved.activeMatch) setActiveMatch(saved.activeMatch);
-          if (saved.activeFixtureKey) setActiveFixtureKey(saved.activeFixtureKey);
-          if (saved.selectedFixtureKey) setSelectedFixtureKey(saved.selectedFixtureKey);
-        } else {
-          setActiveMatch({ a: "A DEFINIR", b: "A DEFINIR" });
-          if (firstFixture) {
-            setActiveFixtureKey(firstFixture.key);
-            setSelectedFixtureKey(firstFixture.key);
-            setActiveMatch({ a: firstFixture.a, b: firstFixture.b });
+        if (!supabase) {
+          setDataError("Supabase não configurado. Preencha VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY para habilitar dados compartilhados.");
+          return;
+        }
+        const { data, error } = await supabase
+          .from("tournament_state")
+          .select("data, updated_at")
+          .eq("id", "current")
+          .maybeSingle();
+        if (error) throw error;
+        restoreTournamentState(data?.data);
+        lastPublicUpdatedAtRef.current = data?.updated_at || "";
+        try {
+          setLegacyImportAvailable(
+            Boolean(localStorage.getItem(legacyStorageKey))
+            && localStorage.getItem(legacyImportMarkerKey) !== "true",
+          );
+        } catch (storageError) {
+          setDataError(`Não foi possível verificar os dados antigos deste navegador: ${storageError.message}`);
+        }
+
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (sessionData.session?.user) {
+          try {
+            await loadProfile(sessionData.session.user.id);
+          } catch (error) {
+            await supabase.auth.signOut();
+            throw error;
           }
         }
-        if (!currentTournament) setSetNumber(1);
-        if (!currentTournament) setSetResults([]);
-        if (!currentTournament) setMatchFinished(false);
-        if (!currentTournament) setPendingSet(null);
-        if (!currentTournament) setResting(false);
-        if (!currentTournament) setMatchStarted(false);
-        if (!currentTournament) setMatchStartedAt("");
-        if (!currentTournament) setMatchFinishedAt("");
-        if (!currentTournament) setTimeoutsUsed({ a: false, b: false });
-        if (!currentTournament) setTimeoutLog([]);
-        if (!currentTournament) setPausedDurationMs(0);
-        if (!currentTournament) setPauseStartedAt("");
-        if (saved.serveAdvantage !== undefined && currentTournament) setServeAdvantage(saved.serveAdvantage);
-        if (saved.rallies !== undefined) setRallies(saved.rallies);
-        if (Array.isArray(saved.posts)) {
-          setPosts(saved.posts.map((post) => ({
-            ...post,
-            image: legacyGalleryImages.get(post.image) || post.image,
-          })));
-        }
-        if (saved.regulation && !/set único|Melhor de 3 sets.*21|grupos sorteados|melhores perdedores|repescagem/i.test(saved.regulation)) setRegulation(saved.regulation);
-        if (saved.matchSheets) setMatchSheets(saved.matchSheets);
-        if (saved.scoringRule) {
-          setScoringRule(saved.scoringRule);
-          setDraftScoringRule(saved.scoringRule);
-        }
-      }
       } catch (error) {
-        console.warn("Não foi possível restaurar a súmula salva.", error);
-        setLoginError("Não foi possível aplicar a atualização de acesso. Recarregue a página e tente novamente.");
+        console.error("Não foi possível carregar os dados do Supabase.", error);
+        setDataError(`Não foi possível carregar os dados do Supabase: ${error.message}`);
       } finally {
         hydratedRef.current = true;
         setIsHydrated(true);
@@ -751,19 +810,108 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!hydratedRef.current || !isHydrated) return;
-    localStorage.setItem(storageKey, JSON.stringify({
+    if (!supabase || !hydratedRef.current || !isHydrated || !currentUser) return undefined;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return undefined;
+    }
+    const publicData = {
       tournamentVersion: 4,
       score, sets, setNumber, setResults, matchRecords, matchFinished, pendingSet, resting, restingTeam,
       timeoutsUsed, timeoutLog, pausedDurationMs, pauseStartedAt, matchStarted, matchStartedAt, matchFinishedAt,
       posts,
-      registeredTeams, users, regulation, matchSheets,
-      ...(adminPasswordResetAppliedRef.current ? { adminPasswordResetVersion } : {}),
+      registeredTeams, regulation,
       schedulePublished,
       activeMatch, serveAdvantage, rallies, scheduledMatches,
       activeFixtureKey, selectedFixtureKey, scoringRule,
-    }));
-  }, [isHydrated, score, sets, setNumber, setResults, matchRecords, matchFinished, pendingSet, resting, restingTeam, timeoutsUsed, timeoutLog, pausedDurationMs, pauseStartedAt, matchStarted, matchStartedAt, matchFinishedAt, posts, registeredTeams, users, regulation, matchSheets, schedulePublished, activeMatch, serveAdvantage, rallies, scheduledMatches, activeFixtureKey, selectedFixtureKey, scoringRule]);
+    };
+    const isAllowedToEditSheets = ["admin", "mesario", "organizador"].includes(currentUser.role);
+    const timer = window.setTimeout(() => {
+      const save = async () => {
+        const { data: publicSave, error: publicError } = await supabase
+          .from("tournament_state")
+          .update({ data: publicData })
+          .eq("id", "current")
+          .select("updated_at")
+          .single();
+        if (publicError) throw publicError;
+        lastPublicUpdatedAtRef.current = publicSave.updated_at;
+        if (isAllowedToEditSheets) {
+          const { data: privateSave, error: privateError } = await supabase
+            .from("admin_state")
+            .update({ data: { matchSheets } })
+            .eq("id", "current")
+            .select("updated_at")
+            .single();
+          if (privateError) throw privateError;
+          lastPrivateUpdatedAtRef.current = privateSave.updated_at;
+        }
+        if (legacyImportPendingRef.current) {
+          try {
+            const legacyState = JSON.parse(localStorage.getItem(legacyStorageKey) || "null");
+            if (legacyState && typeof legacyState === "object") {
+              delete legacyState.users;
+              localStorage.setItem(legacyStorageKey, JSON.stringify(legacyState));
+            }
+            localStorage.removeItem("coromandel-aabb-password-security-v1");
+            localStorage.setItem(legacyImportMarkerKey, "true");
+            legacyImportPendingRef.current = false;
+            setLegacyImportAvailable(false);
+          } catch (storageError) {
+            console.warn("Não foi possível registrar que os dados antigos foram importados.", storageError);
+          }
+        }
+        setDataError("");
+      };
+      saveQueueRef.current = saveQueueRef.current.then(save, save).catch((error) => {
+        console.error("Não foi possível salvar os dados no Supabase.", error);
+        setDataError(`Não foi possível salvar no Supabase: ${error.message}`);
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [isHydrated, currentUser, score, sets, setNumber, setResults, matchRecords, matchFinished, pendingSet, resting, restingTeam, timeoutsUsed, timeoutLog, pausedDurationMs, pauseStartedAt, matchStarted, matchStartedAt, matchFinishedAt, posts, registeredTeams, regulation, matchSheets, schedulePublished, activeMatch, serveAdvantage, rallies, scheduledMatches, activeFixtureKey, selectedFixtureKey, scoringRule]);
+
+  useEffect(() => {
+    if (!supabase || !isHydrated) return undefined;
+    let channel = supabase
+      .channel(`aabb-tournament-${currentUser?.id || "public"}`)
+      .on("postgres_changes", {
+        event: "UPDATE",
+        schema: "public",
+        table: "tournament_state",
+        filter: "id=eq.current",
+      }, (payload) => {
+        const updatedState = payload.new;
+        if (!updatedState?.data || updatedState.updated_at === lastPublicUpdatedAtRef.current) return;
+        lastPublicUpdatedAtRef.current = updatedState.updated_at;
+        skipNextSaveRef.current = true;
+        restoreTournamentState(updatedState.data);
+      });
+
+    if (["admin", "mesario", "organizador"].includes(currentUser?.role)) {
+      channel = channel.on("postgres_changes", {
+        event: "UPDATE",
+        schema: "public",
+        table: "admin_state",
+        filter: "id=eq.current",
+      }, (payload) => {
+        const updatedState = payload.new;
+        if (!updatedState?.data || updatedState.updated_at === lastPrivateUpdatedAtRef.current) return;
+        lastPrivateUpdatedAtRef.current = updatedState.updated_at;
+        skipNextSaveRef.current = true;
+        setMatchSheets(updatedState.data.matchSheets || {});
+      });
+    }
+
+    channel = channel.subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        setDataError("A sincronização em tempo real com o Supabase foi interrompida.");
+      }
+    });
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [isHydrated, currentUser?.id, currentUser?.role]);
 
   const activeTeamA = registeredTeams.find((team) => team.name.toUpperCase() === activeMatch.a) || {
     name: activeMatch.a,
@@ -1201,68 +1349,60 @@ function App() {
 
   const openAdminPanel = () => {
     setAdminOpen(true);
-    setAdminView("dashboard");
+    setAdminView(currentUser?.role === "organizador"
+      ? "table"
+      : currentUser?.role === "publicador"
+        ? "photos"
+        : currentUser?.role === "admin"
+          ? "users"
+          : currentUser
+            ? "sheet"
+            : "dashboard");
     setLogin(!currentUser);
     setLoginError("");
   };
 
   const authenticate = async () => {
-    if (loginLockUntil > Date.now()) {
-      const remainingMinutes = Math.ceil((loginLockUntil - Date.now()) / 60000);
-      setLoginError(`Acesso temporariamente bloqueado por ${remainingMinutes} minuto(s).`);
+    if (!supabase) {
+      setLoginError("Configure o Supabase para habilitar o acesso ao painel.");
       return;
     }
-    const user = users.find((candidate) =>
-      candidate.username.toLowerCase() === loginUsername.trim().toLowerCase(),
-    );
-    let authenticated = false;
-    if (user?.passwordHash && user?.passwordSalt) {
-      const derived = await hashPassword(loginPassword, user.passwordSalt);
-      authenticated = derived.hash === user.passwordHash;
-    } else if (user) {
-      authenticated = user.password === loginPassword;
-    }
-    if (!authenticated) {
-      const nextFailedCount = loginFailedCount + 1;
-      const lockUntil = nextFailedCount >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
-      setLoginFailedCount(nextFailedCount);
-      setLoginLockUntil(lockUntil);
-      localStorage.setItem(passwordSecurityKey, JSON.stringify({
-        failedCount: nextFailedCount,
-        lockUntil,
-      }));
-      setLoginError(lockUntil
-        ? "Acesso bloqueado por 15 minutos após 5 tentativas inválidas."
-        : "Usuário ou senha inválidos.");
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: loginEmail.trim(),
+      password: loginPassword,
+    });
+    if (error || !data.user) {
+      setLoginError(error?.message || "Não foi possível iniciar a sessão.");
       return;
     }
-    let securedUser = user;
-    if (!user.passwordHash || !user.passwordSalt) {
-      const securedPassword = await hashPassword(loginPassword);
-      securedUser = {
-        ...user,
-        passwordHash: securedPassword.hash,
-        passwordSalt: securedPassword.salt,
-        passwordHistory: [securedPassword.hash],
-        password: undefined,
-      };
-      setUsers((current) => current.map((candidate) =>
-        candidate.id === user.id ? securedUser : candidate,
-      ));
+    try {
+      const profile = await loadProfile(data.user.id);
+      setForcePasswordChange(profile.mustChangePassword);
+      setAdminView(profile.role === "organizador" ? "table" : profile.role === "publicador" ? "photos" : profile.role === "admin" ? "users" : "sheet");
+      setLogin(false);
+      setLoginPassword("");
+      setLoginError("");
+      setDataError("");
+    } catch (profileError) {
+      await supabase.auth.signOut();
+      setLoginError(`Não foi possível carregar seu perfil: ${profileError.message}`);
     }
-    setLoginFailedCount(0);
-    setLoginLockUntil(0);
-    localStorage.setItem(passwordSecurityKey, JSON.stringify({ failedCount: 0, lockUntil: 0 }));
-    setCurrentUser({ id: securedUser.id, name: securedUser.name, username: securedUser.username, role: securedUser.role });
-    setForcePasswordChange(Boolean(securedUser.mustChangePassword));
-    setAdminView(securedUser.role === "organizador" ? "table" : securedUser.role === "publicador" ? "photos" : securedUser.role === "admin" ? "users" : "sheet");
-    setLogin(false);
-    setLoginPassword("");
-    setLoginError("");
   };
 
-  const logout = () => {
+  const logout = async () => {
+    if (supabase) {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setDataError(`Não foi possível encerrar a sessão: ${error.message}`);
+        const { error: localError } = await supabase.auth.signOut({ scope: "local" });
+        if (localError) {
+          setDataError(`Não foi possível limpar a sessão local: ${localError.message}`);
+        }
+      }
+    }
     setCurrentUser(null);
+    setUsers([]);
+    setMatchSheets({});
     setAdminOpen(false);
     setLogin(false);
     setForcePasswordChange(false);
@@ -1300,38 +1440,51 @@ function App() {
 
   const createUser = async (event) => {
     event.preventDefault();
-    const username = newUser.username.trim();
-    if (!newUser.name.trim() || !username || !newUser.password) return;
-    if (users.some((user) => user.username.toLowerCase() === username.toLowerCase())) {
-      window.alert("Este usuário já existe.");
-      return;
-    }
+    const email = newUser.email.trim().toLowerCase();
+    if (!newUser.name.trim() || !email || !newUser.password || !supabase) return;
     if (!validateStrongPassword(newUser.password)) {
       window.alert("A senha deve ter 10 caracteres, com maiúscula, minúscula, número e símbolo.");
       return;
     }
-    const securedPassword = await hashPassword(newUser.password);
-    setUsers((current) => [...current, {
-      id: `user-${Date.now()}`,
-      name: newUser.name.trim(),
-      username,
-      role: newUser.role,
-      passwordHash: securedPassword.hash,
-      passwordSalt: securedPassword.salt,
-      passwordHistory: [securedPassword.hash],
-    }]);
-    setNewUser({ name: "", username: "", password: "", role: "mesario" });
+    const { data, error } = await supabase.functions.invoke("manage-user", {
+      body: {
+        action: "create",
+        email,
+        name: newUser.name.trim(),
+        password: newUser.password,
+        role: newUser.role,
+      },
+    });
+    if (error || !data?.user) {
+      setDataError(`Não foi possível criar a conta: ${error?.message || "A função não retornou o usuário criado."}`);
+      return;
+    }
+    setUsers((current) => [...current, data.user].sort((left, right) => left.name.localeCompare(right.name)));
+    setNewUser({ name: "", email: "", password: "", role: "mesario" });
+    setDataError("");
+  };
+
+  const removeUser = async (userId) => {
+    if (!supabase) return;
+    const { error } = await supabase.functions.invoke("manage-user", {
+      body: { action: "delete", userId },
+    });
+    if (error) {
+      setDataError(`Não foi possível remover a conta: ${error.message}`);
+      return;
+    }
+    setUsers((current) => current.filter((user) => user.id !== userId));
+    setDataError("");
   };
 
   const changeOwnPassword = async (event) => {
     event.preventDefault();
-    const user = users.find((candidate) => candidate.id === currentUser.id);
-    let currentPasswordMatches = user?.password === passwordChange.current;
-    if (user?.passwordHash && user?.passwordSalt) {
-      const derived = await hashPassword(passwordChange.current, user.passwordSalt);
-      currentPasswordMatches = derived.hash === user.passwordHash;
-    }
-    if (!user || !currentPasswordMatches) {
+    if (!supabase || !currentUser) return;
+    const { error: verifyError } = await supabase.auth.signInWithPassword({
+      email: currentUser.email,
+      password: passwordChange.current,
+    });
+    if (verifyError) {
       window.alert("A senha atual não confere.");
       return;
     }
@@ -1339,20 +1492,20 @@ function App() {
       window.alert("A nova senha deve ter 10 caracteres, com maiúscula, minúscula, número e símbolo.");
       return;
     }
-    const securedPassword = await hashPassword(passwordChange.next);
-    const history = [...(user.passwordHistory || (user.passwordHash ? [user.passwordHash] : []))];
-    if (history.includes(securedPassword.hash)) {
-      window.alert("Esta senha já foi utilizada. Escolha uma senha diferente.");
+    const { error: passwordError } = await supabase.auth.updateUser({ password: passwordChange.next });
+    if (passwordError) {
+      window.alert(`Não foi possível atualizar a senha: ${passwordError.message}`);
       return;
     }
-    setUsers((current) => current.map((candidate) => candidate.id === currentUser.id ? {
-      ...candidate,
-      password: undefined,
-      passwordHash: securedPassword.hash,
-      passwordSalt: securedPassword.salt,
-      passwordHistory: [...history, securedPassword.hash].slice(-5),
-      mustChangePassword: false,
-    } : candidate));
+    const { error: profileError } = await supabase
+      .from("profiles")
+      .update({ must_change_password: false })
+      .eq("id", currentUser.id);
+    if (profileError) {
+      setDataError(`A senha foi alterada, mas não foi possível atualizar o perfil: ${profileError.message}`);
+      return;
+    }
+    setCurrentUser((user) => ({ ...user, mustChangePassword: false }));
     setPasswordChange({ current: "", next: "" });
     setForcePasswordChange(false);
     window.alert("Senha atualizada com sucesso.");
@@ -1600,27 +1753,41 @@ function App() {
   const handleFile = (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setDataError("O Supabase aceita fotos JPG, PNG ou WEBP.");
+      event.target.value = "";
+      return;
+    }
     setSelectedFile({ file, url: URL.createObjectURL(file) });
+    setDataError("");
   };
 
-  const publishPost = () => {
-    if (!selectedFile) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPosts((current) => [
-        {
-          image: reader.result,
-          label: "PUBLICADO AGORA",
-          text: caption || "Novo registro da AABB Coromandel.",
-        },
-        ...current,
-      ]);
-      setSelectedFile(null);
-      setCaption("");
-      setAdminView("photos");
-      if (fileInput.current) fileInput.current.value = "";
-    };
-    reader.readAsDataURL(selectedFile.file);
+  const publishPost = async () => {
+    if (!selectedFile || !supabase || !currentUser) return;
+    const file = selectedFile.file;
+    const extension = file.name.split(".").pop()?.toLowerCase() || "jpg";
+    const filePath = `${currentUser.id}/${Date.now()}-${crypto.randomUUID()}.${extension}`;
+    const { error } = await supabase.storage
+      .from("tournament-media")
+      .upload(filePath, file, { contentType: file.type, upsert: false });
+    if (error) {
+      setDataError(`Não foi possível enviar a foto: ${error.message}`);
+      return;
+    }
+    const { data } = supabase.storage.from("tournament-media").getPublicUrl(filePath);
+    setPosts((current) => [
+      {
+        image: data.publicUrl,
+        label: "PUBLICADO AGORA",
+        text: caption || "Novo registro da AABB Coromandel.",
+      },
+      ...current,
+    ]);
+    setSelectedFile(null);
+    setCaption("");
+    setAdminView("photos");
+    setDataError("");
+    if (fileInput.current) fileInput.current.value = "";
   };
 
   const activeFixture = scheduledMatches.find((match) => match.key === activeFixtureKey);
@@ -1634,6 +1801,7 @@ function App() {
 
   return (
     <div className="site-shell">
+      {dataError && <p className="supabase-error-banner" role="alert">{dataError}</p>}
       <header className="topbar">
         <a
           className="brand"
@@ -2286,8 +2454,8 @@ function App() {
                   <i>painel.</i>
                 </h2>
                 <label>
-                  Usuário
-                  <input value={loginUsername} onChange={(event) => setLoginUsername(event.target.value)} autoComplete="username" />
+                  E-mail
+                  <input type="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} autoComplete="email" />
                 </label>
                 <label>
                   Senha
@@ -2352,7 +2520,7 @@ function App() {
                   >
                     <Camera size={28} />
                     <strong>Tirar foto ou escolher arquivo</strong>
-                    <span>JPG ou PNG até 10 MB · somente competições de vôlei de areia, beach tennis ou beach soccer</span>
+                    <span>JPG, PNG ou WEBP até 10 MB · somente competições de vôlei de areia, beach tennis ou beach soccer</span>
                   </button>
                 )}
                 <input
@@ -2409,7 +2577,7 @@ function App() {
                 <div className="console-title">
                   <div><p className="section-kicker">POLÍTICA DE SEGURANÇA</p><h3>Troque a senha <i>obrigatoriamente.</i></h3></div>
                 </div>
-                <p className="modal-copy">Use pelo menos 10 caracteres, incluindo maiúscula, minúscula, número e símbolo. A senha não pode repetir uma das últimas 5 utilizadas.</p>
+                <p className="modal-copy">Use pelo menos 10 caracteres, incluindo maiúscula, minúscula, número e símbolo.</p>
                 <form className="password-change-form" onSubmit={changeOwnPassword}>
                   <strong>PRIMEIRO ACESSO</strong>
                   <label>Senha atual<input required type="password" value={passwordChange.current} onChange={(event) => setPasswordChange({ ...passwordChange, current: event.target.value })} /></label>
@@ -2437,7 +2605,7 @@ function App() {
                   return <fieldset className="sheet-set" key={setIndex}><legend>{setIndex === 3 ? "3º set" : `Set ${setIndex}`}</legend><label>Início<input type="time" value={set.start || ""} onChange={(event) => updateSheetSet(setIndex, "start", event.target.value)} /></label><label>Término<input type="time" value={set.end || ""} onChange={(event) => updateSheetSet(setIndex, "end", event.target.value)} /></label><label>{activeMatch.a}<input type="number" min="0" max="30" value={set.scoreA ?? ""} onChange={(event) => updateSheetSet(setIndex, "scoreA", event.target.value)} /></label><label>{activeMatch.b}<input type="number" min="0" max="30" value={set.scoreB ?? ""} onChange={(event) => updateSheetSet(setIndex, "scoreB", event.target.value)} /></label><label>Tempos / ocorrências<input value={set.events || ""} onChange={(event) => updateSheetSet(setIndex, "events", event.target.value)} placeholder="Ex.: tempo da equipe A; ocorrência" /></label><button type="button" onClick={() => copyLiveScoreToSheet(setIndex)}>Usar placar ao vivo</button></fieldset>;
                 })}</div>
                 <div className="sheet-grid sheet-extra"><label>Oficiais<input value={currentSheet.officials} onChange={(event) => updateSheetField("officials", event.target.value)} placeholder="Árbitro, apontador(a)" /></label><label className="sheet-notes">Ocorrências e observações<textarea value={currentSheet.notes} onChange={(event) => updateSheetField("notes", event.target.value)} rows="3" /></label></div>
-                <p className="autosave-note">Preenchimento salvo automaticamente neste dispositivo.</p>
+                <p className="autosave-note">Preenchimento sincronizado automaticamente com o Supabase.</p>
               </div>
             )}
 
@@ -2786,11 +2954,39 @@ function App() {
             )}
 
             {adminView === "users" && currentUser.role === "admin" && (
-              <div className="console-content"><div className="console-title"><div><p className="section-kicker">ACESSO AO PAINEL</p><h3>Usuários e <i>permissões.</i></h3></div></div><form className="user-create-form" onSubmit={createUser}><label>Nome<input required value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} /></label><label>Usuário<input required autoComplete="off" value={newUser.username} onChange={(event) => setNewUser({ ...newUser, username: event.target.value })} /></label><label>Senha<input required type="password" minLength="10" autoComplete="new-password" value={newUser.password} onChange={(event) => setNewUser({ ...newUser, password: event.target.value })} /></label><label>Nível de acesso<select value={newUser.role} onChange={(event) => setNewUser({ ...newUser, role: event.target.value })}><option value="mesario">Mesário · súmula</option><option value="organizador">Organizador · tabela, equipes e regulamento</option><option value="publicador">Publicador · fotos</option><option value="admin">Administrador · acesso total</option></select></label><button className="button button-dark" type="submit">Criar usuário</button></form><form className="password-change-form" onSubmit={changeOwnPassword}><strong>ALTERAR MINHA SENHA</strong><label>Senha atual<input required type="password" value={passwordChange.current} onChange={(event) => setPasswordChange({ ...passwordChange, current: event.target.value })} /></label><label>Nova senha<input required minLength="10" type="password" value={passwordChange.next} onChange={(event) => setPasswordChange({ ...passwordChange, next: event.target.value })} /></label><button type="submit">Atualizar senha</button></form><div className="admin-user-list">{users.map((user) => <article key={user.id}><div><strong>{user.name}</strong><span>{user.username} · {({ admin: "Administrador", mesario: "Mesário", organizador: "Organizador", publicador: "Publicador" })[user.role]}</span></div><button disabled={user.id === currentUser.id || user.id === "admin-inicial"} onClick={() => setUsers((current) => current.filter((item) => item.id !== user.id))}>Remover</button></article>)}</div><p className="security-note">POLÍTICA LOCAL: senha com 10 caracteres, maiúscula, minúscula, número e símbolo; bloqueio por 15 minutos após 5 tentativas; sessão expira após 30 minutos sem atividade; não reutilizar as últimas 5 senhas. Os dados permanecem neste navegador e não substituem autenticação de servidor.</p></div>
+              <div className="console-content">
+                <div className="console-title"><div><p className="section-kicker">ACESSO AO PAINEL</p><h3>Usuários e <i>permissões.</i></h3></div></div>
+                {legacyImportAvailable && (
+                  <div className="schedule-publish-actions">
+                    <span>Há dados antigos do torneio neste navegador. As contas e senhas locais não serão importadas.</span>
+                    <button className="button button-dark" onClick={importLegacyData}>Importar dados deste navegador</button>
+                  </div>
+                )}
+                <form className="user-create-form" onSubmit={createUser}>
+                  <label>Nome<input required value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} /></label>
+                  <label>E-mail<input required type="email" autoComplete="off" value={newUser.email} onChange={(event) => setNewUser({ ...newUser, email: event.target.value })} /></label>
+                  <label>Senha inicial<input required type="password" minLength="10" autoComplete="new-password" value={newUser.password} onChange={(event) => setNewUser({ ...newUser, password: event.target.value })} /></label>
+                  <label>Nível de acesso<select value={newUser.role} onChange={(event) => setNewUser({ ...newUser, role: event.target.value })}><option value="mesario">Mesário · súmula</option><option value="organizador">Organizador · tabela, equipes e regulamento</option><option value="publicador">Publicador · fotos</option><option value="admin">Administrador · acesso total</option></select></label>
+                  <button className="button button-dark" type="submit">Criar usuário</button>
+                </form>
+                <form className="password-change-form" onSubmit={changeOwnPassword}>
+                  <strong>ALTERAR MINHA SENHA</strong>
+                  <label>Senha atual<input required type="password" value={passwordChange.current} onChange={(event) => setPasswordChange({ ...passwordChange, current: event.target.value })} /></label>
+                  <label>Nova senha<input required minLength="10" type="password" value={passwordChange.next} onChange={(event) => setPasswordChange({ ...passwordChange, next: event.target.value })} /></label>
+                  <button type="submit">Atualizar senha</button>
+                </form>
+                <div className="admin-user-list">
+                  {users.map((user) => <article key={user.id}>
+                    <div><strong>{user.name}</strong><span>{user.email} · {({ admin: "Administrador", mesario: "Mesário", organizador: "Organizador", publicador: "Publicador" })[user.role]}</span></div>
+                    <button disabled={user.id === currentUser.id} onClick={() => removeUser(user.id)}>Remover</button>
+                  </article>)}
+                </div>
+                <p className="security-note">As contas e permissões são gerenciadas pelo Supabase Auth. A sessão expira após 30 minutos sem atividade; a chave de serviço fica somente no Supabase Edge Function.</p>
+              </div>
             )}
 
             {adminView === "photos" && allowedAdminViews.includes("photos") && (
-              <div className="console-content"><div className="console-title"><div><p className="section-kicker">ÁLBUM DO EVENTO</p><h3>Publicações da <i>arena.</i></h3></div></div>{selectedFile ? <div className="upload-preview"><img src={selectedFile.url} alt="Prévia da foto selecionada" /><button onClick={() => setSelectedFile(null)} aria-label="Remover foto"><X size={16} /></button></div> : <button className="upload-zone" onClick={() => fileInput.current?.click()}><Camera size={28} /><strong>Tirar foto ou escolher arquivo</strong><span>JPG ou PNG até 10 MB · somente competições de vôlei de areia, beach tennis ou beach soccer</span></button>}<input ref={fileInput} className="visually-hidden" type="file" accept="image/*" capture="environment" onChange={handleFile} />{selectedFile && <div className="photo-publish-controls"><label>Legenda<input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Escreva uma legenda..." /></label><button className="button button-dark" onClick={publishPost}><Upload size={16} /> Publicar na galeria</button></div>}<div className="admin-photo-grid">{posts.map((post, index) => <article key={`${post.image}-${index}`}><img src={post.image} alt="Foto publicada do evento" /><div><strong>{post.label}</strong><span>{post.text}</span></div></article>)}</div></div>
+              <div className="console-content"><div className="console-title"><div><p className="section-kicker">ÁLBUM DO EVENTO</p><h3>Publicações da <i>arena.</i></h3></div></div>{selectedFile ? <div className="upload-preview"><img src={selectedFile.url} alt="Prévia da foto selecionada" /><button onClick={() => setSelectedFile(null)} aria-label="Remover foto"><X size={16} /></button></div> : <button className="upload-zone" onClick={() => fileInput.current?.click()}><Camera size={28} /><strong>Tirar foto ou escolher arquivo</strong><span>JPG, PNG ou WEBP até 10 MB · somente competições de vôlei de areia, beach tennis ou beach soccer</span></button>}<input ref={fileInput} className="visually-hidden" type="file" accept="image/*" capture="environment" onChange={handleFile} />{selectedFile && <div className="photo-publish-controls"><label>Legenda<input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Escreva uma legenda..." /></label><button className="button button-dark" onClick={publishPost}><Upload size={16} /> Publicar na galeria</button></div>}<div className="admin-photo-grid">{posts.map((post, index) => <article key={`${post.image}-${index}`}><img src={post.image} alt="Foto publicada do evento" /><div><strong>{post.label}</strong><span>{post.text}</span></div></article>)}</div></div>
             )}
 
             {adminView === "simula" && allowedAdminViews.includes("simula") && (
