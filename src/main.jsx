@@ -678,7 +678,7 @@ function App() {
       .from("profiles")
       .select("id, email, name, role, is_active, must_change_password")
       .eq("id", userId)
-      .single();
+      .maybeSingle();
     if (error) throw error;
     if (!profile) throw new Error("Seu perfil não foi criado no Supabase.");
     if (!profile.is_active) throw new Error("Sua conta ainda não foi ativada por um administrador.");

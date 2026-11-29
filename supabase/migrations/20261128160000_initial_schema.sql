@@ -52,6 +52,14 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_auth_user();
 
+insert into public.profiles (id, email, name)
+select
+  id,
+  coalesce(email, ''),
+  coalesce(raw_user_meta_data ->> 'name', '')
+from auth.users
+on conflict (id) do nothing;
+
 alter table public.profiles enable row level security;
 revoke all on public.profiles from anon, authenticated;
 grant select on public.profiles to authenticated;
