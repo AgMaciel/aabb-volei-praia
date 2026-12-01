@@ -379,3 +379,31 @@ button { cursor: pointer; }
   .photo-publish-controls { align-items: stretch; flex-direction: column; }
   .photo-publish-controls button { width: 100%; }
 }
+
+@media (max-width: 800px) {
+  .topbar { position: relative; }
+  .topbar .menu-button {
+    display: grid;
+    place-items: center;
+    margin-left: 0;
+    padding: 8px;
+  }
+  .main-nav.mobile-open {
+    position: absolute;
+    z-index: 5;
+    top: 100%;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+    padding: 8px 5vw 16px;
+    background: var(--sand);
+    box-shadow: 0 8px 16px rgba(8, 18, 31, .12);
+  }
+  .main-nav.mobile-open a {
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+}

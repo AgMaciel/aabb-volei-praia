@@ -353,6 +353,7 @@ function App() {
   const [legacyImportAvailable, setLegacyImportAvailable] = useState(false);
   const [slide, setSlide] = useState(0);
   const [galleryIndex, setGalleryIndex] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminView, setAdminView] = useState("publish");
   const [reportType, setReportType] = useState("championship");
@@ -1812,21 +1813,32 @@ function App() {
           <span>AABB</span>
           <strong>COROMANDEL</strong>
         </a>
-        <nav className="main-nav" aria-label="Navegação principal">
-          <a href="#jogos">Jogos</a>
-          <a href="#classificacao">Classificação</a>
-          <a href="#torneios-anteriores">AABB Coromandel</a>
-          <a href="#modalidades">Modalidades</a>
-          <a href="#regulamento">Regulamento</a>
-          <a href="#galeria">Galeria</a>
+        <nav
+          id="primary-navigation"
+          className={`main-nav${mobileMenuOpen ? " mobile-open" : ""}`}
+          aria-label="Navegação principal"
+        >
+          <a href="#jogos" onClick={() => setMobileMenuOpen(false)}>Jogos</a>
+          <a href="#classificacao" onClick={() => setMobileMenuOpen(false)}>Classificação</a>
+          <a href="#torneios-anteriores" onClick={() => setMobileMenuOpen(false)}>AABB Coromandel</a>
+          <a href="#modalidades" onClick={() => setMobileMenuOpen(false)}>Modalidades</a>
+          <a href="#regulamento" onClick={() => setMobileMenuOpen(false)}>Regulamento</a>
+          <a href="#galeria" onClick={() => setMobileMenuOpen(false)}>Galeria</a>
         </nav>
         <div className="admin-actions">
           <button className="admin-trigger rules-trigger" onClick={openAdminPanel}>
             <Trophy size={16} /> Área administrativa
           </button>
         </div>
-        <button className="menu-button" aria-label="Abrir menu">
-          <Menu size={22} />
+        <button
+          className="menu-button"
+          type="button"
+          aria-label={mobileMenuOpen ? "Fechar menu" : "Abrir menu"}
+          aria-controls="primary-navigation"
+          aria-expanded={mobileMenuOpen}
+          onClick={() => setMobileMenuOpen((open) => !open)}
+        >
+          {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
         </button>
       </header>
 
