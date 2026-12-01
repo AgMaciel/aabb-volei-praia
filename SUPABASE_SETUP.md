@@ -36,7 +36,7 @@
 
 Copie `.env.example` para `.env.local` e preencha com a URL do projeto e a chave pública `anon`/publishable. Esses valores são usados no browser; o controle de acesso é feito por Auth e RLS, não pelo segredo da chave.
 
-Para o deploy via GitHub Actions, adicione as variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` em **Settings → Secrets and variables → Actions → Variables** do repositório. O workflow de Pages as injeta no build.
+Para o deploy via GitHub Actions, cadastre `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` em **Settings → Secrets and variables → Actions**, como **Variables** ou **Secrets** do repositório. O workflow de Pages aceita ambos; `.env.local` existe somente no computador e não é enviado ao GitHub. Como variáveis `VITE_*` são embutidas no JavaScript público, use somente a chave `anon`/publishable, nunca a `service_role` — armazená-la como Secret não a torna privada no site.
 Em **Settings → Pages**, selecione **GitHub Actions** como fonte de publicação.
 
 ## 3. Funcionamento dos dados
