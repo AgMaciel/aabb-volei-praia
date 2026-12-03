@@ -407,3 +407,14 @@ button { cursor: pointer; }
     border-top: 1px solid var(--line);
   }
 }
+
+.hero-poster-slide .hero-content { max-width: 62%; padding-right: 1vw; }
+.hero-poster { position: absolute; z-index: 0; top: 50%; right: 5.5vw; height: min(84%, 520px); max-width: 31%; object-fit: contain; transform: translateY(-50%); box-shadow: 0 18px 50px rgba(0, 0, 0, .35); }
+
+@media (max-width: 800px) {
+  .hero-poster-slide { min-height: 900px; align-items: flex-start; }
+  .hero-poster-slide .hero-content { max-width: 100%; padding: 30px 8vw 0; }
+  .hero-poster-slide .hero-content h1 { max-width: 100%; font-size: clamp(40px, 10vw, 62px); }
+  .hero-poster-slide .hero-copy { max-width: 340px; }
+  .hero-poster { top: auto; right: 50%; bottom: 82px; height: min(42vh, 360px); max-width: min(68vw, 290px); transform: translateX(50%); }
+}

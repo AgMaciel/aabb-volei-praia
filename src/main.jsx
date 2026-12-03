@@ -24,16 +24,17 @@ import "./styles.css";
 
 const slides = [
   {
-    eyebrow: "AABB • COROMANDEL, MINAS GERAIS",
-    title: "O próximo ponto é na AABB.",
-    copy: "Vôlei, esporte e encontro na Associação Atlética Banco do Brasil de Coromandel.",
-    image: `${import.meta.env.BASE_URL}references/aabb-location.png`,
+    eyebrow: "AABB COROMANDEL • TRIO MISTO",
+    title: "1º Torneio de Vôlei de Areia",
+    copy: "16 e 17 de janeiro de 2027. Dois dias de esporte, integração e emoção na areia.",
+    image: `${import.meta.env.BASE_URL}references/aabb-court.png`,
+    poster: `${import.meta.env.BASE_URL}references/torneio-volei-aabb-coromandel.jpg`,
   },
   {
     eyebrow: "ASSOCIAÇÃO ATLÉTICA BANCO DO BRASIL",
     title: "Esporte e comunidade em Coromandel.",
     copy: "Encontre a AABB na Avenida Governador Israel Pinheiro, no Centro.",
-    image: `${import.meta.env.BASE_URL}references/aabb-logo.jpg`,
+    image: `${import.meta.env.BASE_URL}references/aabb-location.png`,
   },
 ];
 
@@ -223,9 +224,9 @@ const winnerAtScore = (currentScore, setNumber = 1) => {
 
 const initialPosts = [
   {
-    image: `${import.meta.env.BASE_URL}references/aabb-location.png`,
-    label: "AABB COROMANDEL",
-    text: "Associação Atlética Banco do Brasil • Coromandel, MG.",
+    image: `${import.meta.env.BASE_URL}references/aabb-court.png`,
+    label: "ARENA AABB",
+    text: "Vôlei de areia e integração em Coromandel, MG.",
   },
   {
     image: `${import.meta.env.BASE_URL}references/aabb-logo.jpg`,
@@ -1844,11 +1845,18 @@ function App() {
 
       <main id="inicio">
         <section
-          className={`hero ${slides[slide].video ? "hero-video" : ""}`}
+          className={`hero ${slides[slide].video ? "hero-video" : ""} ${slides[slide].poster ? "hero-poster-slide" : ""}`}
           style={{
             backgroundImage: `linear-gradient(90deg, rgba(0, 49, 150, .72) 0%, rgba(0, 49, 150, .3) 56%, rgba(0, 49, 150, .08) 100%), url(${slides[slide].image || slides[slide].poster})`,
           }}
         >
+          {slides[slide].poster && (
+            <img
+              className="hero-poster"
+              src={slides[slide].poster}
+              alt="Cartaz do 1º Torneio de Vôlei de Areia da AABB Coromandel"
+            />
+          )}
           {slides[slide].video && (
             <video
               className="hero-media"
@@ -2375,7 +2383,7 @@ function App() {
                 className={`post-card post-${index}`}
                 key={`${post.image}-${galleryIndex}-${index}`}
               >
-                <img src={post.image} alt="AABB Coromandel e seu espaço esportivo" />
+                <img src={post.image} alt={post.text} />
                 <div className="post-overlay">
                   <span>{post.label}</span>
                   <p>{post.text}</p>
